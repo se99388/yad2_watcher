@@ -297,6 +297,32 @@ def search(browser: Browser, url: str, max_pages: int) -> dict[str, dict]:
                 _scan(it)
             log.info("DEBUG mileage-like keys across all items:\n%s",
                      "\n".join(sorted(set(hits))) or "(none found)")
+            # Fetch the FIRST listing's own page and hunt for km / on-road date
+            tok0 = vals[0].get("token")
+            try:
+                ihtml = browser.get(ITEM_URL.format(token=tok0))
+                im = NEXT_DATA_RE.search(ihtml)
+                idata = json.loads(im.group(1)) if im else {}
+                ihits = []
+                def _iscan(o, path=""):
+                    if isinstance(o, dict):
+                        for k, v in o.items():
+                            kp = f"{path}.{k}"
+                            if isinstance(v, (str, int, float)) and re.search(
+                                r"km|mile|kilo|road|regist|test|license", str(k), re.I):
+                                ihits.append(f"[key] {kp} = {v!r}")
+                            if isinstance(v, str) and re.search(
+                                r"ק\"?מ|קילומט|עלי[יה]ה? לכביש|מבחן ריש|טסט", v):
+                                ihits.append(f"[val] {kp} = {v!r}")
+                            _iscan(v, kp)
+                    elif isinstance(o, list):
+                        for j, v in enumerate(o):
+                            _iscan(v, f"{path}[{j}]")
+                _iscan(idata)
+                log.info("DEBUG item-page matches for %s:\n%s", tok0,
+                         "\n".join(sorted(set(ihits))) or "(none found)")
+            except Exception as e:
+                log.warning("DEBUG item-page fetch failed: %s", e)
         if page == 1 and not items:
             raise EmptyResultError(f"Page loaded but no listings found for {url}")
         new_on_page = {k: v for k, v in items.items() if k not in results}

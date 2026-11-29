@@ -277,6 +277,26 @@ def search(browser: Browser, url: str, max_pages: int) -> dict[str, dict]:
             break
         items = extract_items(html)
         log.info("Page %d: %d listings", page, len(items))
+        if os.environ.get("DEBUG_DUMP") and items:
+            vals = list(items.values())
+            for i, it in enumerate(vals[:3]):
+                log.info("DEBUG item %d JSON:\n%s", i,
+                         json.dumps(it, ensure_ascii=False, indent=2))
+            hits = []
+            def _scan(o, path=""):
+                if isinstance(o, dict):
+                    for k, v in o.items():
+                        kp = f"{path}.{k}"
+                        if re.search(r"km|mile|kilo", str(k), re.I):
+                            hits.append(f"{kp} = {v!r}")
+                        _scan(v, kp)
+                elif isinstance(o, list):
+                    for j, v in enumerate(o):
+                        _scan(v, f"{path}[{j}]")
+            for it in vals:
+                _scan(it)
+            log.info("DEBUG mileage-like keys across all items:\n%s",
+                     "\n".join(sorted(set(hits))) or "(none found)")
         if page == 1 and not items:
             raise EmptyResultError(f"Page loaded but no listings found for {url}")
         new_on_page = {k: v for k, v in items.items() if k not in results}

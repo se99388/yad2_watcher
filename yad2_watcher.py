@@ -247,7 +247,9 @@ def normalize(token: str, it: dict) -> dict:
         "title": title,
         "year": year,
         "production": production,
-        "km": it.get("km"),
+        "km": it.get("km"),   # not in the feed; filled from the item page later
+        "test": None,         # next-test date, filled from the item page
+        "on_road": None,      # on-road date, filled from the item page
         "hand": hand,
         "price_value": price if isinstance(price, (int, float)) else None,
         "price": f"₪{price:,}" if isinstance(price, (int, float)) else "לא צוין",
@@ -256,6 +258,58 @@ def normalize(token: str, it: dict) -> dict:
         "created": created,
         "published": created.strftime("%d/%m/%Y %H:%M") if created else None,
     }
+
+
+ONROAD_RE = re.compile(r"עליי?ה\s*לכביש\s*(\d{1,2}/\d{2,4})")
+
+
+def extract_detail(item_html: str) -> dict:
+    """From a listing's own page: mileage, next-test date, on-road date.
+    km and test come from structured fields; on-road only from the free-text
+    description (yad2 has no structured field for it), so it may be missing."""
+    m = NEXT_DATA_RE.search(item_html)
+    if not m:
+        return {}
+    data = json.loads(m.group(1))
+    obj = None
+    for q in _get(data, "props", "pageProps", "dehydratedState", "queries") or []:
+        d = _get(q, "state", "data")
+        if isinstance(d, dict) and "km" in d:
+            obj = d
+            break
+    if obj is None:
+        return {}
+    km = obj.get("km")
+    test = None
+    test_raw = _get(obj, "vehicleDates", "testDate")
+    if isinstance(test_raw, str):
+        try:
+            test = datetime.fromisoformat(test_raw[:19]).strftime("%m/%Y")
+        except ValueError:
+            pass
+    desc = obj.get("description") or _get(obj, "metaData", "description") or ""
+    mo = ONROAD_RE.search(desc)
+    return {
+        "km": km if isinstance(km, int) else None,
+        "test": test,
+        "on_road": mo.group(1) if mo else None,
+    }
+
+
+def add_detail(browser: Browser, c: dict) -> None:
+    """Fetch one listing's page and fill in km / test / on-road (best-effort);
+    a blocked or failed detail page just leaves those fields empty."""
+    try:
+        html = browser.get(ITEM_URL.format(token=c["token"]))
+    except Exception as e:
+        log.warning("Detail fetch failed for %s: %s", c["token"], e)
+        return
+    d = extract_detail(html)
+    if d.get("km") is not None:
+        c["km"] = d["km"]
+    c["test"] = d.get("test")
+    c["on_road"] = d.get("on_road")
+    time.sleep(random.uniform(2, 5))  # be polite between page loads
 
 
 def with_page(url: str, page: int) -> str:
@@ -351,6 +405,8 @@ def format_listing(c: dict, old_price: int | None = None) -> str:
         c.get("production") or c["year"],
         f'{c["km"]:,} ק"מ' if isinstance(c["km"], int) else None,
         c["hand"],
+        f'עלייה {c["on_road"]}' if c.get("on_road") else None,
+        f'טסט עד {c["test"]}' if c.get("test") else None,
         c["area"],
     ) if x)
     published = f"\n🕒 פורסם: {c['published']}" if c.get("published") else ""
@@ -384,34 +440,46 @@ def run_once(dry_run: bool) -> tuple[int, int, int]:
         current: dict[str, dict] = {}
         for url in urls:
             current.update(search(browser, url, max_pages))
+        log.info("Found %d listings in total", len(current))
+
+        state = load_state(state_path)
+        now = datetime.now(timezone.utc).isoformat()
+
+        if state is None:  # first run: remember everything, just confirm it works
+            if not dry_run:
+                send_message(f"✅ מעקב יד2 פעיל. {len(current)} מודעות קיימות נשמרו - "
+                             f"תקבל הודעה רק על מודעות חדשות.")
+            save_state(state_path, {t: {"first_seen": now, "price": c["price_value"]}
+                                    for t, c in current.items()})
+            log.info("First run - seeded %d listings", len(current))
+            return 0, 0, len(current)
+
+        new, drops, changed = [], [], False
+        for t, c in current.items():
+            if t not in state:
+                new.append(c)
+                continue
+            old = state[t]["price"]
+            cur = c["price_value"]
+            if old is not None and cur is not None and cur < old:
+                drops.append((c, old))
+            elif cur is not None and cur != old:
+                state[t]["price"] = cur  # price went up (or wasn't stored): just remember
+                changed = True
+
+        # Only the listings we're about to send need km / test / on-road, and
+        # those come from each listing's own page - fetch while the browser is up.
+        for c in new:
+            add_detail(browser, c)
+        for c, _ in drops:
+            add_detail(browser, c)
+        if os.environ.get("DEBUG_PROBE") and current:
+            c0 = next(iter(current.values()))
+            add_detail(browser, c0)
+            log.info("PROBE %s -> km=%s on_road=%s test=%s", c0["token"],
+                     c0["km"], c0.get("on_road"), c0.get("test"))
     finally:
         browser.close()
-    log.info("Found %d listings in total", len(current))
-
-    state = load_state(state_path)
-    now = datetime.now(timezone.utc).isoformat()
-
-    if state is None:  # first run: remember everything, just confirm it works
-        if not dry_run:
-            send_message(f"✅ מעקב יד2 פעיל. {len(current)} מודעות קיימות נשמרו - "
-                         f"תקבל הודעה רק על מודעות חדשות.")
-        save_state(state_path, {t: {"first_seen": now, "price": c["price_value"]}
-                                for t, c in current.items()})
-        log.info("First run - seeded %d listings", len(current))
-        return 0, 0, len(current)
-
-    new, drops, changed = [], [], False
-    for t, c in current.items():
-        if t not in state:
-            new.append(c)
-            continue
-        old = state[t]["price"]
-        cur = c["price_value"]
-        if old is not None and cur is not None and cur < old:
-            drops.append((c, old))
-        elif cur is not None and cur != old:
-            state[t]["price"] = cur  # price went up (or wasn't stored yet): just remember
-            changed = True
 
     if not new and not drops:
         log.info("No new listings or price drops")
@@ -421,9 +489,10 @@ def run_once(dry_run: bool) -> tuple[int, int, int]:
 
     if dry_run:
         for c in new:
-            print(f"NEW  {c['title']} | {c['price']} | {c['published']} | {c['url']}")
+            print(f"NEW  {c['title']} | {c['price']} | km={c['km']} | "
+                  f"עלייה={c.get('on_road')} | טסט={c.get('test')} | {c['url']}")
         for c, old in drops:
-            print(f"DROP {c['title']} | ₪{old:,} -> {c['price']} | {c['url']}")
+            print(f"DROP {c['title']} | ₪{old:,} -> {c['price']} | km={c['km']} | {c['url']}")
         return len(new), len(drops), len(current)
 
     parts = []

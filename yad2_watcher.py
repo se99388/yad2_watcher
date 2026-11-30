@@ -473,11 +473,6 @@ def run_once(dry_run: bool) -> tuple[int, int, int]:
             add_detail(browser, c)
         for c, _ in drops:
             add_detail(browser, c)
-        if os.environ.get("DEBUG_PROBE") and current:
-            c0 = next(iter(current.values()))
-            add_detail(browser, c0)
-            log.info("PROBE %s -> km=%s on_road=%s test=%s", c0["token"],
-                     c0["km"], c0.get("on_road"), c0.get("test"))
     finally:
         browser.close()
 

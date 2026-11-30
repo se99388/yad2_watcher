@@ -321,6 +321,16 @@ def search(browser: Browser, url: str, max_pages: int) -> dict[str, dict]:
                 _iscan(idata)
                 log.info("DEBUG item-page matches for %s:\n%s", tok0,
                          "\n".join(sorted(set(ihits))) or "(none found)")
+                # Full listing data object from the item page
+                data_obj = None
+                for q in _get(idata, "props", "pageProps",
+                              "dehydratedState", "queries") or []:
+                    d = _get(q, "state", "data")
+                    if isinstance(d, dict) and "km" in d:
+                        data_obj = d
+                        break
+                log.info("DEBUG full item-page data for %s:\n%s", tok0,
+                         json.dumps(data_obj, ensure_ascii=False, indent=2))
             except Exception as e:
                 log.warning("DEBUG item-page fetch failed: %s", e)
         if page == 1 and not items:

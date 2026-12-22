@@ -75,38 +75,6 @@ try {
   }
 } catch (e) {}
 """
-
-# Reports what the page actually exposes, including any Selenium/automation
-# leftovers (cdc_*, __webdriver_*, etc.). Used only when DEBUG_DUMP is set.
-FINGERPRINT_JS = r"""
-() => {
-  let glV = null, glR = null;
-  try {
-    const gl = document.createElement('canvas').getContext('webgl');
-    const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
-    if (dbg) { glV = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
-               glR = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL); }
-  } catch (e) {}
-  const re = /cdc_|\$cdc|webdriver|selenium|driver_|_Selenium|__nightmare|domAutomation|\$chrome_async/i;
-  const autoWin = Object.getOwnPropertyNames(window).filter(k => re.test(k));
-  const autoDoc = Object.getOwnPropertyNames(document).filter(k => re.test(k));
-  return {
-    webdriver: navigator.webdriver,
-    userAgent: navigator.userAgent,
-    languages: navigator.languages,
-    plugins: navigator.plugins.length,
-    mimeTypes: navigator.mimeTypes.length,
-    chrome: typeof window.chrome,
-    chromeRuntime: typeof (window.chrome && window.chrome.runtime),
-    glVendor: glV,
-    glRenderer: glR,
-    hardwareConcurrency: navigator.hardwareConcurrency,
-    deviceMemory: navigator.deviceMemory,
-    automationKeysWindow: autoWin,
-    automationKeysDocument: autoDoc,
-  };
-}
-"""
 KEEP_DAYS = 60
 OLD_AD_DAYS = 2          # a "new" ad created longer ago than this gets a label
 ISRAEL = ZoneInfo("Asia/Jerusalem")
@@ -203,13 +171,6 @@ class Browser:
                           wait_until="domcontentloaded", timeout=60000)
                 self._act_human(page)
                 page.wait_for_timeout(int(random.uniform(2500, 4500)))
-                if os.environ.get("DEBUG_DUMP"):
-                    try:
-                        fp = page.evaluate(FINGERPRINT_JS)
-                        log.info("DEBUG fingerprint:\n%s",
-                                 json.dumps(fp, ensure_ascii=False, indent=2))
-                    except Exception as e:
-                        log.warning("fingerprint probe failed: %s", e)
             finally:
                 page.close()
         except Exception as e:

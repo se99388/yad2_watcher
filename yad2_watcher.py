@@ -46,18 +46,33 @@ NEXT_DATA_RE = re.compile(
 # Patches applied to every page before it runs: hide the automation tells
 # (webdriver flag, empty plugin list, SwiftShader WebGL renderer) that bot
 # protection looks for. The UA is NOT overridden by default - see _context().
-STEALTH_JS = """
-Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+# Real headful Chrome already reports a correct plugin list, languages,
+# window.chrome and WebGL renderer - faking those (as the old headless-era
+# script did) is itself a bot tell. So we only normalize the one true
+# automation signal: navigator.webdriver, which a real browser reports as
+# false (not undefined). Set STEALTH_RAW=1 to inject nothing (used to probe
+# the untouched fingerprint).
+STEALTH_JS = r"""
+Object.defineProperty(navigator, 'webdriver', {get: () => false});
+// A real user has language fallbacks, not just one; keep it consistent with
+// the Accept-Language header set on the context.
 Object.defineProperty(navigator, 'languages', {get: () => ['he-IL','he','en-US','en']});
-Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
-window.chrome = window.chrome || { runtime: {} };
+// On a GPU-less CI runner WebGL reports "SwiftShader" (a datacenter tell).
+// Mask it with a GPU string consistent with the Linux Chrome UA, on both
+// WebGL1 and WebGL2.
 try {
-  const gp = WebGLRenderingContext.prototype.getParameter;
-  WebGLRenderingContext.prototype.getParameter = function(p){
-    if (p === 37445) return 'Intel Inc.';
-    if (p === 37446) return 'Intel Iris OpenGL Engine';
-    return gp.call(this, p);
-  };
+  const V = 37445, R = 37446;
+  const vendor = 'Google Inc. (Intel)';
+  const renderer = 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)';
+  for (const C of [self.WebGLRenderingContext, self.WebGL2RenderingContext]) {
+    if (!C) continue;
+    const gp = C.prototype.getParameter;
+    C.prototype.getParameter = function(p){
+      if (p === V) return vendor;
+      if (p === R) return renderer;
+      return gp.call(this, p);
+    };
+  }
 } catch (e) {}
 """
 KEEP_DAYS = 60
@@ -118,23 +133,43 @@ class Browser:
                 args=args,
             )
             ctx = dict(locale="he-IL", timezone_id="Asia/Jerusalem",
-                       viewport={"width": 1366, "height": 900})
+                       viewport={"width": 1366, "height": 900},
+                       extra_http_headers={
+                           "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7"})
             ua = os.environ.get("USER_AGENT")   # unset by default: let real Chrome
             if ua:                              # send its own UA + matching client
                 ctx["user_agent"] = ua          # hints; a mismatch is a bot signal
             self._ctx = browser.new_context(**ctx)
-            self._ctx.add_init_script(STEALTH_JS)
+            if not os.environ.get("STEALTH_RAW"):
+                self._ctx.add_init_script(STEALTH_JS)
             self._warm_up()
         return self._ctx
 
+    @staticmethod
+    def _act_human(page) -> None:
+        """Move the mouse, pause and scroll like a person, so Radware's
+        behavioural signals look human before we navigate deeper."""
+        try:
+            for _ in range(random.randint(3, 6)):
+                page.mouse.move(random.randint(80, 1280), random.randint(80, 820),
+                                steps=random.randint(6, 18))
+                page.wait_for_timeout(random.randint(150, 500))
+            for _ in range(random.randint(2, 4)):
+                page.mouse.wheel(0, random.randint(250, 1100))
+                page.wait_for_timeout(random.randint(350, 900))
+        except Exception:
+            pass
+
     def _warm_up(self) -> None:
         """Hit the homepage first so Radware's JS challenge runs and stores its
-        clearance cookie on the context before we request a deep search URL."""
+        clearance cookie on the context before we request a deep search URL,
+        acting like a person while we're there."""
         try:
             page = self._ctx.new_page()
             try:
                 page.goto("https://www.yad2.co.il/",
                           wait_until="domcontentloaded", timeout=60000)
+                self._act_human(page)
                 page.wait_for_timeout(int(random.uniform(2500, 4500)))
             finally:
                 page.close()

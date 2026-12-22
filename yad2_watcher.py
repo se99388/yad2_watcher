@@ -52,8 +52,28 @@ NEXT_DATA_RE = re.compile(
 # automation signal: navigator.webdriver, which a real browser reports as
 # false (not undefined). Set STEALTH_RAW=1 to inject nothing (used to probe
 # the untouched fingerprint).
-STEALTH_JS = """
+STEALTH_JS = r"""
 Object.defineProperty(navigator, 'webdriver', {get: () => false});
+// A real user has language fallbacks, not just one; keep it consistent with
+// the Accept-Language header set on the context.
+Object.defineProperty(navigator, 'languages', {get: () => ['he-IL','he','en-US','en']});
+// On a GPU-less CI runner WebGL reports "SwiftShader" (a datacenter tell).
+// Mask it with a GPU string consistent with the Linux Chrome UA, on both
+// WebGL1 and WebGL2.
+try {
+  const V = 37445, R = 37446;
+  const vendor = 'Google Inc. (Intel)';
+  const renderer = 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)';
+  for (const C of [self.WebGLRenderingContext, self.WebGL2RenderingContext]) {
+    if (!C) continue;
+    const gp = C.prototype.getParameter;
+    C.prototype.getParameter = function(p){
+      if (p === V) return vendor;
+      if (p === R) return renderer;
+      return gp.call(this, p);
+    };
+  }
+} catch (e) {}
 """
 
 # Reports what the page actually exposes, including any Selenium/automation
@@ -145,7 +165,9 @@ class Browser:
                 args=args,
             )
             ctx = dict(locale="he-IL", timezone_id="Asia/Jerusalem",
-                       viewport={"width": 1366, "height": 900})
+                       viewport={"width": 1366, "height": 900},
+                       extra_http_headers={
+                           "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7"})
             ua = os.environ.get("USER_AGENT")   # unset by default: let real Chrome
             if ua:                              # send its own UA + matching client
                 ctx["user_agent"] = ua          # hints; a mismatch is a bot signal

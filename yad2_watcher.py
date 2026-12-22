@@ -46,19 +46,46 @@ NEXT_DATA_RE = re.compile(
 # Patches applied to every page before it runs: hide the automation tells
 # (webdriver flag, empty plugin list, SwiftShader WebGL renderer) that bot
 # protection looks for. The UA is NOT overridden by default - see _context().
+# Real headful Chrome already reports a correct plugin list, languages,
+# window.chrome and WebGL renderer - faking those (as the old headless-era
+# script did) is itself a bot tell. So we only normalize the one true
+# automation signal: navigator.webdriver, which a real browser reports as
+# false (not undefined). Set STEALTH_RAW=1 to inject nothing (used to probe
+# the untouched fingerprint).
 STEALTH_JS = """
-Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-Object.defineProperty(navigator, 'languages', {get: () => ['he-IL','he','en-US','en']});
-Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
-window.chrome = window.chrome || { runtime: {} };
-try {
-  const gp = WebGLRenderingContext.prototype.getParameter;
-  WebGLRenderingContext.prototype.getParameter = function(p){
-    if (p === 37445) return 'Intel Inc.';
-    if (p === 37446) return 'Intel Iris OpenGL Engine';
-    return gp.call(this, p);
+Object.defineProperty(navigator, 'webdriver', {get: () => false});
+"""
+
+# Reports what the page actually exposes, including any Selenium/automation
+# leftovers (cdc_*, __webdriver_*, etc.). Used only when DEBUG_DUMP is set.
+FINGERPRINT_JS = r"""
+() => {
+  let glV = null, glR = null;
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) { glV = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
+               glR = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL); }
+  } catch (e) {}
+  const re = /cdc_|\$cdc|webdriver|selenium|driver_|_Selenium|__nightmare|domAutomation|\$chrome_async/i;
+  const autoWin = Object.getOwnPropertyNames(window).filter(k => re.test(k));
+  const autoDoc = Object.getOwnPropertyNames(document).filter(k => re.test(k));
+  return {
+    webdriver: navigator.webdriver,
+    userAgent: navigator.userAgent,
+    languages: navigator.languages,
+    plugins: navigator.plugins.length,
+    mimeTypes: navigator.mimeTypes.length,
+    chrome: typeof window.chrome,
+    chromeRuntime: typeof (window.chrome && window.chrome.runtime),
+    glVendor: glV,
+    glRenderer: glR,
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory,
+    automationKeysWindow: autoWin,
+    automationKeysDocument: autoDoc,
   };
-} catch (e) {}
+}
 """
 KEEP_DAYS = 60
 OLD_AD_DAYS = 2          # a "new" ad created longer ago than this gets a label
@@ -123,19 +150,44 @@ class Browser:
             if ua:                              # send its own UA + matching client
                 ctx["user_agent"] = ua          # hints; a mismatch is a bot signal
             self._ctx = browser.new_context(**ctx)
-            self._ctx.add_init_script(STEALTH_JS)
+            if not os.environ.get("STEALTH_RAW"):
+                self._ctx.add_init_script(STEALTH_JS)
             self._warm_up()
         return self._ctx
 
+    @staticmethod
+    def _act_human(page) -> None:
+        """Move the mouse, pause and scroll like a person, so Radware's
+        behavioural signals look human before we navigate deeper."""
+        try:
+            for _ in range(random.randint(3, 6)):
+                page.mouse.move(random.randint(80, 1280), random.randint(80, 820),
+                                steps=random.randint(6, 18))
+                page.wait_for_timeout(random.randint(150, 500))
+            for _ in range(random.randint(2, 4)):
+                page.mouse.wheel(0, random.randint(250, 1100))
+                page.wait_for_timeout(random.randint(350, 900))
+        except Exception:
+            pass
+
     def _warm_up(self) -> None:
         """Hit the homepage first so Radware's JS challenge runs and stores its
-        clearance cookie on the context before we request a deep search URL."""
+        clearance cookie on the context before we request a deep search URL,
+        acting like a person while we're there."""
         try:
             page = self._ctx.new_page()
             try:
                 page.goto("https://www.yad2.co.il/",
                           wait_until="domcontentloaded", timeout=60000)
+                self._act_human(page)
                 page.wait_for_timeout(int(random.uniform(2500, 4500)))
+                if os.environ.get("DEBUG_DUMP"):
+                    try:
+                        fp = page.evaluate(FINGERPRINT_JS)
+                        log.info("DEBUG fingerprint:\n%s",
+                                 json.dumps(fp, ensure_ascii=False, indent=2))
+                    except Exception as e:
+                        log.warning("fingerprint probe failed: %s", e)
             finally:
                 page.close()
         except Exception as e:

@@ -153,17 +153,37 @@ class Browser:
 
     def _get_once(self, url: str) -> str:
         page = self._context().new_page()
+        status = None
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            status = resp.status if resp else None
             try:
                 page.wait_for_selector("script#__NEXT_DATA__", state="attached", timeout=45000)
             except Exception:
                 pass
             html = page.content()
+            if os.environ.get("DEBUG_DUMP") and "__NEXT_DATA__" not in html:
+                try:
+                    title = page.title()
+                except Exception:
+                    title = "?"
+                markers = [m for m in (
+                    "Radware", "captcha", "px-captcha", "PerimeterX", "perfdrive",
+                    "Incapsula", "_Incapsula_", "Access Denied", "Pardon Our",
+                    "unusual traffic", "Are you a human", "Please verify",
+                    "cf-chl", "Cloudflare", "Just a moment", "validate",
+                    "challenge", "robot", "Press & Hold", "hold",
+                ) if m.lower() in html.lower()]
+                text = re.sub(r"<[^>]+>", " ", html)
+                text = re.sub(r"\s+", " ", text).strip()[:600]
+                log.info("DEBUG blocked page: status=%s final_url=%s title=%r "
+                         "len=%d markers=%s", status, page.url, title, len(html),
+                         markers or "(none)")
+                log.info("DEBUG blocked visible text:\n%s", text)
         finally:
             page.close()
         if "__NEXT_DATA__" not in html:
-            raise BlockedError(f"Yad2 bot protection blocked {url}")
+            raise BlockedError(f"Yad2 bot protection blocked {url} (status={status})")
         return html
 
     def get(self, url: str, retries: int = 1) -> str:
